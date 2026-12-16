@@ -29,7 +29,7 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 # Slash commands that open a trajectory block. Any ops-harness command except
@@ -127,10 +127,12 @@ def segment_blocks(rows: list[dict]) -> list[dict]:
 # Time helpers
 # --------------------------------------------------------------------------- #
 def _parse_ts(ts: str | None) -> datetime | None:
+    """Treat timestamps without an offset as UTC, independent of the export host."""
     if not ts:
         return None
     try:
-        return datetime.fromisoformat(ts.replace("Z", "+00:00"))
+        dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+        return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
     except (ValueError, AttributeError):
         return None
 
@@ -324,7 +326,7 @@ def build_trajectory(
                         "result_time": _iso(result_ts),
                         "model": model, "is_sidechain": is_side,
                     })
-            cursor = row_ts
+            cursor = row_ts or cursor
 
         elif rtype == "user":
             # isMeta user rows are framework injections (the expanded SKILL.md,

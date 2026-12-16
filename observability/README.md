@@ -90,12 +90,41 @@ attributes (capped at 2 KB each), never in the JSON.
 ### Timing model
 
 An assistant row's `timestamp` marks when that message *finished* generating.
-So:
+Both backends interpret timestamps without a UTC offset as UTC.
 
-- **reasoning / text** spans fall in `[cursor, assistant_ts]` (the generation
-  interval, split evenly when a message has several such blocks);
-- a **tool_call** spans `[assistant_ts, tool_result_ts]` — the real tool
-  execution time, taken from the paired `tool_result` row.
+- **Reasoning and text** span the interval from the current cursor to the
+  assistant timestamp. Claude Code splits this interval evenly among the
+  reasoning and text blocks in one message.
+- **Tool calls** span the interval from invocation to the paired `tool_result`
+  (Claude Code) or `function_call_output` / `custom_tool_call_output` (Codex).
+  Parallel calls can overlap.
+
+Codex advances the cursor when a result matches a call in the current turn
+by `call_id`. A result that arrives after the next prompt extends the original
+turn's `end_time` and `duration_ms` without affecting the new turn. Unmatched
+results have no effect. If timestamps arrive out of order, the cursor never
+moves backwards and spans end no earlier than they start. A tool's
+`result_time` preserves the recorded timestamp even when its span is clamped.
+
+#### Preserving frozen trajectories across timing changes
+
+Re-running `observability/run.py` overwrites the trajectory JSON, Markdown and
+OTLP files in `observability/output/<session-id>/` by default. Existing
+`.label.json` files retain their original costs. Back up the session directory
+or pass `--out-dir <new-dir>` when re-exporting a historical session.
+
+To aggregate archived diagnoses, keep each trajectory and its label together.
+With the dataset active, pass the trajectory paths directly. For example, if
+the session files are in `archive/session/`, run
+
+```bash
+python evolve/run.py aggregate archive/session/trajectory_*_diagnose.json
+```
+
+The pattern excludes `.label.json` files. Using `--session-id` regenerates the
+session in the default output directory. Aggregation reads the costs stored
+in the labels, so compare durations only across labels produced from the same
+timing model.
 
 ### A note on `thinking`
 

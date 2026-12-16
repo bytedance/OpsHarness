@@ -159,7 +159,7 @@ def render_markdown(traj: dict, lang: str | None = None) -> str:
                 out.append(f"_{t['output']}_:")
                 out.append(_code_block(ev.get("output"), 1500))
         elif kind == "thinking" and not ev.get("content_recorded", True):
-            out.append("_" + _REDACTED[lang] + "_")
+            out.append("_" + _REDACTED.get(lang, _REDACTED["en"]) + "_")
         elif kind in ("thinking", "text", "user_message", "user_command", "system"):
             out.append(_clip(ev.get("text", ""), 2000))
         out.append("")

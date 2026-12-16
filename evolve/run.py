@@ -394,7 +394,8 @@ def main(argv: list[str] | None = None) -> int:
     mn.add_argument("paths", nargs="+", help="source trajectory JSONs, never B/T")
 
     agg = sub.add_parser("aggregate", help="roll up label.json → accuracy + cost")
-    agg.add_argument("paths", nargs="*", help="trajectory_*.json path(s)")
+    agg.add_argument("paths", nargs="*",
+                     help="trajectory paths, e.g. trajectory_*_diagnose.json (exclude .label.json)")
     agg.add_argument("--session-id")
     agg.add_argument("--project")
 

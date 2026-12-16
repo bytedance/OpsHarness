@@ -39,12 +39,13 @@ from __future__ import annotations
 import json
 import re
 import sys
+from datetime import datetime
 from pathlib import Path
 
 # Reuse the shared, agent-neutral helpers from the Claude extractor (stdlib-only).
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from extract import (  # noqa: E402
-    _iso, _ms_between, _parse_ts, _shift, _summary, detect_lang,
+    _iso, _ms_between, _parse_ts, _summary, detect_lang,
 )
 
 AGENT = "codex"
@@ -308,6 +309,13 @@ def _reasoning_text(payload: dict) -> str:
     return content if isinstance(content, str) else ""
 
 
+def _latest(a: datetime | None, b: datetime | None) -> datetime | None:
+    """Return the later of two timestamps, ignoring missing values."""
+    if a is None or b is None:
+        return a or b
+    return max(a, b)
+
+
 def build_trajectory(
     block: dict,
     session_id: str,
@@ -323,6 +331,7 @@ def build_trajectory(
 
     block_start = _parse_ts(command_row.get("timestamp"))
     cursor = block_start
+    pending_results: dict[str, datetime] = {}
     events: list[dict] = []
     lang_corpus: list[str] = []
     tool_counts: dict[str, int] = {}
@@ -349,35 +358,27 @@ def build_trajectory(
         ptype = p.get("type")
         row_ts = _parse_ts(row.get("timestamp"))
 
-        if ptype == "reasoning":
-            s, e = cursor, row_ts
-            txt = _reasoning_text(p)
-            add({
-                "kind": "thinking",
+        if ptype in ("reasoning", "message"):
+            if ptype == "message" and p.get("role") != "assistant":
+                continue  # injected developer / user context
+            start = cursor
+            cursor = _latest(cursor, row_ts)
+            end = cursor if row_ts is not None else None
+            thinking = ptype == "reasoning"
+            txt = _reasoning_text(p) if thinking else _assistant_text(p)
+            if not thinking and not txt:
+                continue
+            event = {
+                "kind": "thinking" if thinking else "text",
                 "text": txt,
-                "content_recorded": bool(txt.strip()),
-                "start_time": _iso(s), "end_time": _iso(e),
-                "duration_ms": _ms_between(s, e),
+                "start_time": _iso(start), "end_time": _iso(end),
+                "duration_ms": _ms_between(start, end),
                 "model": model, "is_sidechain": False,
-            })
+            }
+            if thinking:
+                event["content_recorded"] = bool(txt.strip())
+            add(event)
             lang_corpus.append(txt)
-            cursor = row_ts or cursor
-
-        elif ptype == "message":
-            role = p.get("role")
-            if role == "assistant":
-                txt = _assistant_text(p)
-                if txt:
-                    add({
-                        "kind": "text",
-                        "text": txt,
-                        "start_time": _iso(cursor), "end_time": _iso(row_ts),
-                        "duration_ms": _ms_between(cursor, row_ts),
-                        "model": model, "is_sidechain": False,
-                    })
-                    lang_corpus.append(txt)
-                cursor = row_ts or cursor
-            # developer / user(role) messages are injected context → meta, skipped.
 
         elif ptype in ("function_call", "custom_tool_call"):
             tname = p.get("name", "?")
@@ -386,7 +387,11 @@ def build_trajectory(
             raw_input = p.get("arguments", p.get("input"))
             res = tool_outputs.get(cid)
             result_ts = _parse_ts(res["timestamp"]) if res else None
-            end = result_ts or row_ts
+            end = _latest(row_ts, result_ts)
+            if cid and result_ts is not None:
+                # The index spans the session. Wait for the result row before
+                # advancing generation so parallel calls can finish independently.
+                pending_results[cid] = result_ts
             exit_code = (exec_ends.get(cid) or {}).get("exit_code")
             is_error = exit_code not in (0, None)
             add({
@@ -408,9 +413,14 @@ def build_trajectory(
                 "result_time": _iso(result_ts),
                 "model": model, "is_sidechain": False,
             })
-            cursor = row_ts or cursor
+            cursor = _latest(cursor, row_ts)
 
-    block_end = cursor or block_start
+        elif ptype in ("function_call_output", "custom_tool_call_output"):
+            # Ignore orphans and results belonging to a different turn.
+            cursor = _latest(cursor, pending_results.pop(p.get("call_id"), None))
+
+    # Results arriving after the next prompt still belong to this block's tools.
+    block_end = _latest(cursor, max(pending_results.values(), default=None))
     last_text = next((e["text"] for e in reversed(events)
                       if e["kind"] == "text" and e.get("text")), "")
 

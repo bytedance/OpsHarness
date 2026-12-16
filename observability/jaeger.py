@@ -82,9 +82,9 @@ def docker_daemon_up() -> bool:
 
 
 def jaeger_container_running() -> bool:
-    r = _run(["docker", "ps", "--filter", f"name={_JAEGER_NAME}",
+    r = _run(["docker", "ps", "--filter", f"name=^/{_JAEGER_NAME}$",
               "--filter", "status=running", "--format", "{{.Names}}"], timeout=15)
-    return _JAEGER_NAME in r.stdout
+    return r.returncode == 0 and _JAEGER_NAME in r.stdout.splitlines()
 
 
 # --------------------------------------------------------------------------- #

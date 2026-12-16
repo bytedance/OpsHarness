@@ -188,3 +188,250 @@ def test_export_is_opt_in(option, monkeypatch, tmp_path, rollout_file, capsys):
     assert list((tmp_path / "demo" / "otel").glob("*.otlp.json"))
     assert summary["push"]["attempted"] == (option == ["--push"])
     assert calls == (["ensure", "push"] if option == ["--push"] else [])
+
+
+@pytest.mark.parametrize("prompt", [
+    "$evaluate sess-1 /path/to/truth",
+    "$evolve last 10 diagnoses",
+    "$apply stage-1",
+    "$verify stage-1",
+    "Can you explain what $verify does before we start?",
+    "$observability",
+])
+def test_non_default_skills_do_not_open_tracked_blocks(prompt: str) -> None:
+    rows = [
+        _row("2026-06-01T00:00:00.000Z", "event_msg", {"type": "user_message", "message": prompt}),
+        _row("2026-06-01T00:00:02.000Z", "response_item",
+             {"type": "message", "role": "assistant",
+              "content": [{"type": "output_text", "text": "Done."}]}),
+        _row("2026-06-01T00:00:03.000Z", "event_msg",
+             {"type": "user_message", "message": "$diagnose window A"}),
+        _row("2026-06-01T00:00:04.000Z", "response_item",
+             {"type": "message", "role": "assistant",
+              "content": [{"type": "output_text", "text": "{}"}]}),
+    ]
+    blocks = cb.segment_blocks(rows)
+    assert len(blocks) == 1
+    assert blocks[0]["skill"] == "diagnose"
+    assert blocks[0]["command_text"] == "$diagnose window A"
+
+
+def test_mixed_session_only_exports_tracked_skills_locally_and_to_otlp(
+    monkeypatch, tmp_path: Path, capsys,
+) -> None:
+    from observability import run as runner
+
+    rows = [
+        _row("2026-06-01T00:00:00.000Z", "session_meta",
+             {"id": "sess-mixed", "cwd": "/tmp/proj", "model": "gpt-test"}),
+        _row("2026-06-01T00:00:01.000Z", "event_msg",
+             {"type": "user_message", "message": "$diagnose window A"}),
+        _row("2026-06-01T00:00:02.000Z", "response_item",
+             {"type": "message", "role": "assistant",
+              "content": [{"type": "output_text", "text": "diagnosis output"}]}),
+        _row("2026-06-01T00:00:03.000Z", "event_msg",
+             {"type": "user_message", "message": "$evaluate sess-mixed /tmp/gt"}),
+        _row("2026-06-01T00:00:04.000Z", "response_item",
+             {"type": "message", "role": "assistant",
+              "content": [{"type": "output_text", "text": "CORRECTION_MARKER_SECRET"}]}),
+        _row("2026-06-01T00:00:05.000Z", "event_msg",
+             {"type": "user_message", "message": "$verify stage-1"}),
+        _row("2026-06-01T00:00:06.000Z", "response_item",
+             {"type": "message", "role": "assistant",
+              "content": [{"type": "output_text", "text": "VERIFIER_MARKER_SECRET"}]}),
+    ]
+    rollout = tmp_path / "rollout-mixed.jsonl"
+    rollout.write_text("\n".join(json.dumps(r) for r in rows), encoding="utf-8")
+
+    pushed_payloads: list[dict] = []
+    monkeypatch.setattr(runner.agents, "get_backend", lambda *a, **kw: cb)
+    monkeypatch.setattr(cb, "resolve_session", lambda **kw: (rollout, "sess-mixed", tmp_path))
+    monkeypatch.setattr(runner.jaeger, "ensure_jaeger", lambda *a, **kw: {"status": "reachable"})
+    monkeypatch.setattr(
+        runner.otel_export, "push_to_jaeger",
+        lambda payload, **kw: pushed_payloads.append(payload) or (True, "HTTP 200"),
+    )
+
+    out_root = tmp_path / "out"
+    assert runner.main(["--agent", "codex", "--out-dir", str(out_root), "--push", "--json"]) == 0
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["n_trajectories"] == 1
+
+    written = sorted(p.relative_to(out_root / "sess-mixed").as_posix()
+                     for p in (out_root / "sess-mixed").rglob("*") if p.is_file())
+    assert written == [
+        "otel/trajectory_01_diagnose.otlp.json",
+        "trajectory_01_diagnose.json",
+        "trajectory_01_diagnose.md",
+    ]
+    for rel in written:
+        text = (out_root / "sess-mixed" / rel).read_text(encoding="utf-8")
+        assert "CORRECTION_MARKER_SECRET" not in text
+        assert "VERIFIER_MARKER_SECRET" not in text
+
+    assert len(pushed_payloads) == 1
+    payload_text = json.dumps(pushed_payloads[0])
+    assert "CORRECTION_MARKER_SECRET" not in payload_text
+    assert "VERIFIER_MARKER_SECRET" not in payload_text
+
+
+def _timed_row(time: str, kind: str, **fields) -> dict:
+    row_type = "event_msg" if kind == "user_message" else "response_item"
+    return _row(f"2026-06-01T{time}", row_type, {"type": kind, **fields})
+
+
+def _extract_timeline(tmp_path: Path, rows: list[dict]) -> list[dict]:
+    rollout = tmp_path / "rollout-clock.jsonl"
+    rollout.write_text("\n".join(json.dumps(r) for r in rows), encoding="utf-8")
+    return cb.extract_trajectories(rollout, "sess-clock", "/tmp/proj")
+
+
+def test_tool_output_advances_timeline_cursor(tmp_path: Path) -> None:
+    (traj,) = _extract_timeline(tmp_path, [
+        _timed_row("00:00:01Z", "user_message", message="$diagnose window"),
+        _timed_row("00:00:02Z", "function_call", name="exec_command", call_id="c1",
+                   arguments=json.dumps({"cmd": "sleep 3"})),
+        _timed_row("00:00:05Z", "function_call_output", call_id="c1", output="ok"),
+        _timed_row("00:00:06Z", "message", role="assistant",
+                   content=[{"type": "output_text", "text": "Finished."}]),
+        _timed_row("00:00:07Z", "custom_tool_call", name="apply_patch", call_id="c2",
+                   input="*** Begin Patch"),
+        _timed_row("00:00:10Z", "custom_tool_call_output", call_id="c2", output="ok"),
+    ])
+    text_ev = next(e for e in traj["events"] if e["kind"] == "text")
+    assert text_ev["start_time"] == "2026-06-01T00:00:05+00:00"
+    assert text_ev["duration_ms"] == 1000
+    assert traj["end_time"] == "2026-06-01T00:00:10+00:00"
+    assert traj["duration_ms"] == 9000
+
+
+@pytest.mark.parametrize("kind", ["function_call", "custom_tool_call"])
+def test_late_output_only_extends_the_calling_turn(tmp_path: Path, kind: str) -> None:
+    first, second = _extract_timeline(tmp_path, [
+        _timed_row("00:00:01Z", "user_message", message="$diagnose A"),
+        _timed_row("00:00:02Z", kind, call_id="a"),
+        _timed_row("00:00:03Z", "user_message", message="$diagnose B"),
+        _timed_row("00:00:03.500Z", f"{kind}_output", call_id="orphan", output="unrelated"),
+        _timed_row("00:00:04Z", "message", role="assistant",
+                   content=[{"type": "output_text", "text": "B"}]),
+        _timed_row("00:00:08Z", f"{kind}_output", call_id="a", output="result A"),
+    ])
+    tool = first["events"][-1]
+    assert tool["output"] == "result A"
+    assert first["end_time"] == tool["end_time"] == "2026-06-01T00:00:08+00:00"
+    assert first["duration_ms"] == 7000
+    assert second["stats"]["n_tool_calls"] == 0
+    assert second["duration_ms"] == second["events"][-1]["duration_ms"] == 1000
+
+
+def test_reordered_timestamps_keep_json_and_otlp_spans_nonnegative(tmp_path: Path) -> None:
+    import otel_export
+
+    (traj,) = _extract_timeline(tmp_path, [
+        _timed_row("00:00:01Z", "user_message", message="$diagnose A"),
+        _timed_row("00:00:02Z", "function_call", call_id="a"),
+        _timed_row("00:00:08Z", "function_call_output", call_id="a"),
+        _timed_row("00:00:06Z", "message", role="assistant",
+                   content=[{"type": "output_text", "text": "A"}]),
+        _timed_row("00:00:07Z", "reasoning"),
+        _timed_row("00:00:09Z", "custom_tool_call", call_id="b"),
+        _timed_row("00:00:05Z", "custom_tool_call_output", call_id="b"),
+        _timed_row("00:00:10Z", "reasoning"),
+    ])
+    _, first_tool, text, thinking, second_tool, last = traj["events"]
+    assert text["start_time"] == thinking["start_time"] == first_tool["end_time"]
+    for event in (text, thinking, second_tool):
+        assert event["start_time"] == event["end_time"]
+        assert event["duration_ms"] == 0
+    assert second_tool["result_time"] == "2026-06-01T00:00:05+00:00"
+    assert last["duration_ms"] == 1000
+    spans = otel_export.trajectory_to_resource_spans(traj)["scopeSpans"][0]["spans"]
+    for span in spans:
+        assert int(span["startTimeUnixNano"]) <= int(span["endTimeUnixNano"])
+
+
+def test_parallel_calls_advance_generation_as_results_arrive(tmp_path: Path) -> None:
+    (traj,) = _extract_timeline(tmp_path, [
+        _timed_row("00:00:01Z", "user_message", message="$diagnose A"),
+        _timed_row("00:00:02Z", "function_call", call_id="a"),
+        _timed_row("00:00:03Z", "function_call", call_id="b"),
+        _timed_row("00:00:04Z", "function_call_output", call_id="b"),
+        _timed_row("00:00:06Z", "reasoning"),
+        _timed_row("00:00:08Z", "function_call_output", call_id="a"),
+        _timed_row("00:00:09Z", "reasoning"),
+    ])
+    assert [e["duration_ms"] for e in traj["events"]] == [0, 6000, 1000, 2000, 1000]
+
+
+def test_missing_timezone_is_utc_alongside_explicit_offsets(tmp_path: Path) -> None:
+    (traj,) = _extract_timeline(tmp_path, [
+        _timed_row("08:00:01+08:00", "user_message", message="$diagnose A"),
+        _timed_row("00:00:02", "function_call", call_id="a"),
+        _timed_row("00:00:05Z", "function_call_output", call_id="a"),
+        _timed_row("00:00:06", "reasoning"),
+    ])
+    assert traj["events"][1]["start_time"] == "2026-06-01T00:00:02+00:00"
+    assert [e["duration_ms"] for e in traj["events"]] == [0, 3000, 1000]
+    assert traj["duration_ms"] == 5000
+
+
+def test_missing_timestamp_preserves_unknown_duration_and_cursor(tmp_path: Path) -> None:
+    (traj,) = _extract_timeline(tmp_path, [
+        _timed_row("00:00:01Z", "user_message", message="$diagnose A"),
+        {"type": "response_item", "payload": {"type": "reasoning"}},
+        _timed_row("00:00:03Z", "reasoning"),
+    ])
+    _, missing, following = traj["events"]
+    assert missing["end_time"] is None
+    assert missing["duration_ms"] is None
+    assert following["duration_ms"] == 2000
+
+
+def test_claude_extract_preserves_cursor_on_missing_assistant_timestamp(tmp_path: Path) -> None:
+    import extract
+
+    rows = [
+        {"type": "user", "timestamp": "2026-06-01T00:00:01Z",
+         "message": {"content": "<command-name>/ops-harness:diagnose</command-name><command-args>demo</command-args>"}},
+        {"type": "assistant", "message": {"content": [{"type": "text", "text": "step 1"}]}},
+        {"type": "assistant", "timestamp": "2026-06-01T00:00:04Z",
+         "message": {"content": [{"type": "text", "text": "step 2"}]}},
+    ]
+    rollout = tmp_path / "claude.jsonl"
+    rollout.write_text("\n".join(json.dumps(r) for r in rows), encoding="utf-8")
+
+    (traj,) = extract.extract_trajectories(rollout, "claude-1", "/tmp/proj")
+    texts = [e for e in traj["events"] if e["kind"] == "text"]
+    assert texts[1]["start_time"] == "2026-06-01T00:00:01+00:00"
+    assert texts[1]["duration_ms"] == 3000
+
+
+def test_markdown_report_falls_back_on_unknown_language(rollout_file: Path) -> None:
+    import markdown_report
+
+    (traj,) = cb.extract_trajectories(rollout_file, "sess-abc", "/tmp/proj")
+    rendered = markdown_report.render_markdown(traj, lang="fr")
+    assert "extended thinking not persisted" in rendered
+
+
+def test_jaeger_container_running_matches_exact_name(monkeypatch) -> None:
+    import subprocess
+    import jaeger
+
+    monkeypatch.setattr(
+        jaeger, "_run",
+        lambda *a, **kw: subprocess.CompletedProcess(a[0], 0, "my-jaeger-sidecar\n", ""),
+    )
+    assert jaeger.jaeger_container_running() is False
+
+    monkeypatch.setattr(
+        jaeger, "_run",
+        lambda *a, **kw: subprocess.CompletedProcess(a[0], 1, "jaeger\n", "daemon down"),
+    )
+    assert jaeger.jaeger_container_running() is False
+
+    monkeypatch.setattr(
+        jaeger, "_run",
+        lambda *a, **kw: subprocess.CompletedProcess(a[0], 0, "jaeger\n", ""),
+    )
+    assert jaeger.jaeger_container_running() is True
