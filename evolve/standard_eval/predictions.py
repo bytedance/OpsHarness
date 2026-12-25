@@ -748,7 +748,7 @@ def normalize_rcaeval_reason(value: str) -> str:
         return "loss"
     if "latency" in text or "delay" in text:
         return "delay"
-    if "disk" in text or "io" in text or "i o" in text:
+    if "disk" in text or re.search(r"\b(?:i[/ ]?o|iops|iowait|iostat)\b", text):
         return "disk"
     if "memory" in text or text == "mem" or "oom" in text:
         return "mem"

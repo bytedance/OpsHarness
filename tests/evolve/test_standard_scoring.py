@@ -13,6 +13,8 @@ vendored core and the adapter stay faithful.
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from evolve import score  # noqa: E402
@@ -109,6 +111,24 @@ def test_rcaeval_reason_normalized_to_label():
     truth = [{"root cause component": "cartservice", "root cause reason": "cpu"}]
     sc = score.score_text(text, truth, "rcaeval-ob")
     assert sc["Correct"] is True
+
+
+@pytest.mark.parametrize(("wording", "label"), [
+    ("memory exhaustion", "mem"),
+    ("OOM-like behavior", "mem"),
+    ("socket connection failure", "socket"),
+    ("I/O fault", "disk"),
+    ("IO wait", "disk"),
+    ("i o wait", "disk"),
+    ("IOPS saturation", "disk"),
+    ("iowait", "disk"),
+])
+def test_rcaeval_disk_io_is_a_term_not_a_substring(wording, label):
+    sc = score.score_text(_answer(_root("cartservice", wording)),
+                          [{"root cause component": "cartservice", "root cause reason": label}],
+                          "rcaeval-ob")
+    assert sc["prediction"]["reason"] == label
+    assert sc["Top1Correct"]
 
 
 def test_rcabench_reason_normalized_to_label():
