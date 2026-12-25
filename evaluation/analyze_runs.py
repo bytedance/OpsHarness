@@ -112,18 +112,32 @@ def analyze_rows(rows, *, method, baseline, bootstrap_samples=10000, confidence=
         run_summary.append({"method": m, "n_runs": len(runs), "metrics": metrics,
                             "per_run": [{"run_id": run, "metrics": dict(zip(METRICS, observed[(m, run)]))}
                                         for run in runs]})
+    # Both methods and all runs share the same sampled incidents. Their query
+    # denominators therefore agree within each stratum. Sum paired numerators
+    # across runs once; keep the query counts to weight unequal-size incidents.
+    paired_strata = []
+    for system, incidents in observed_sample.items():
+        stratum = []
+        for incident in incidents:
+            count = len(clusters[system][incident])
+            deltas = [sum(cluster_stats[(method, run, system, incident)][1][i]
+                          - cluster_stats[(baseline, run, system, incident)][1][i]
+                          for run in runs) for i in range(len(METRICS))]
+            stratum.append((count, *deltas))
+        paired_strata.append(stratum)
+
     rng = random.Random(seed)
     distributions = [[] for _ in METRICS]
+    scale_pp = 100.0 / (len(paired_strata) * len(runs))
     for _ in range(bootstrap_samples):
-        sample = {system: rng.choices(incidents, k=len(incidents))
-                  for system, incidents in observed_sample.items()}
-        # One shared resample for both methods AND every repeated run.
         totals = [0.0] * len(METRICS)
-        for run in runs:
-            candidate, reference = macro(method, run, sample), macro(baseline, run, sample)
-            totals = [total + a - b for total, a, b in zip(totals, candidate, reference)]
-        for index, total in enumerate(totals):
-            distributions[index].append(100.0 * total / len(runs))
+        for stratum in paired_strata:
+            draw = rng.choices(stratum, k=len(stratum))
+            count, *deltas = map(sum, zip(*draw))
+            for i, delta in enumerate(deltas):
+                totals[i] += delta / count
+        for i, total in enumerate(totals):
+            distributions[i].append(scale_pp * total)
     alpha = (1.0 - confidence) / 2.0
     paired = {}
     for index, name in enumerate(METRICS):
