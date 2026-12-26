@@ -14,7 +14,7 @@ CONTEXT=SOURCE.parent/'full_cost_analysis_context.json'
 
 def write_csv(path,rows):
     names=list(dict.fromkeys(k for r in rows for k in r))
-    with path.open('w',newline='') as f:
+    with path.open('w',encoding='utf-8',newline='') as f:
         w=csv.DictWriter(f,fieldnames=names);w.writeheader();w.writerows(rows)
 
 def parse_source(text):
@@ -92,13 +92,13 @@ def compute(stages,money,reported):
         statistics=dict(ci_estimable=False,sd_estimable=False,latency_quantiles_estimable=False,reason='descriptive accounting from reported stage means and four fixed backbone means'))
 
 def run():
-    ctx=json.loads(CONTEXT.read_text());h=hashlib.sha256(SOURCE.read_bytes()).hexdigest();assert h==ctx['source_sha256']
+    ctx=json.loads(CONTEXT.read_text(encoding='utf-8'));h=hashlib.sha256(SOURCE.read_bytes()).hexdigest();assert h==ctx['source_sha256']
     assert ctx['equal_evaluation_sample_counts_across_backbones'] and ctx['monetary_basis']=='actual_settled_USD'
-    r=compute(*parse_source(SOURCE.read_text()))
+    r=compute(*parse_source(SOURCE.read_text(encoding='utf-8')))
     r.update(analysis_date='2026-11-10',source_sha256=h,context=ctx,
         input_precision_note='recomputed digits audit arithmetic of displayed rounded inputs; they are not additional measurement precision')
     OUT.mkdir(exist_ok=True)
-    (OUT/'analysis_results.json').write_text(json.dumps(r,ensure_ascii=False,indent=2,allow_nan=False)+'\n')
+    (OUT/'analysis_results.json').write_text(json.dumps(r,ensure_ascii=False,indent=2,allow_nan=False)+'\n', encoding='utf-8')
     for key in ['stage_breakdown','monetary_by_backbone','reconciliation','frequency_scenarios','single_setup_horizon_scenarios','ten_percent_stage_savings']:
         write_csv(OUT/(key+'.csv'),r[key])
     print(json.dumps(r['totals'],ensure_ascii=False,indent=2))

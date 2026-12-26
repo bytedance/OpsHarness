@@ -9,14 +9,14 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def read(name):
-    with (ROOT / 'input' / name).open(newline='') as stream:
+    with (ROOT / 'input' / name).open(encoding='utf-8', newline='') as stream:
         return list(csv.DictReader(stream))
 
 
 def write(name, rows):
     path = ROOT / 'tables' / name
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open('w', newline='') as stream:
+    with path.open('w', encoding='utf-8', newline='') as stream:
         writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
         writer.writeheader()
         writer.writerows(rows)

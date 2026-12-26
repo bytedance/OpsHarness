@@ -46,17 +46,17 @@ def check_input_hashes():
     for name, source in [('multi_run', 'main exp multi run.md'),
                          ('fault_family_disjoint', 'fault-family-disjoint multi run.md'),
                          ('full_cost', 'full cost.md')]:
-        context = json.loads((ROOT / 'input' / f'{name}_analysis_context.json').read_text())
+        context = json.loads((ROOT / 'input' / f'{name}_analysis_context.json').read_text(encoding='utf-8'))
         require(context['source_sha256'] == digest(ROOT / 'input' / source),
                 f'Input/context hash mismatch: {source}')
-    context = json.loads((ROOT / 'input/new_baselines_analysis_context.json').read_text())
+    context = json.loads((ROOT / 'input/new_baselines_analysis_context.json').read_text(encoding='utf-8'))
     require(all(digest(ROOT / 'input' / name) == value
                 for name, value in context['source_sha256'].items()),
             'Main/new-baseline input hashes differ from their protocol context')
 
 
 def read_csv(path):
-    with path.open(newline='') as stream:
+    with path.open(encoding='utf-8', newline='') as stream:
         return list(csv.DictReader(stream))
 
 
@@ -139,7 +139,7 @@ def rebuild():
 
 
 def check():
-    for line in (ROOT / 'MANIFEST.sha256').read_text().splitlines():
+    for line in (ROOT / 'MANIFEST.sha256').read_text(encoding='utf-8').splitlines():
         expected, name = line.split('  ', 1)
         require(digest(ROOT / name) == expected, f'Package checksum mismatch: {name}')
     with tempfile.TemporaryDirectory(prefix='opsharness-numerical-check-') as temporary:
@@ -158,7 +158,7 @@ def check():
             if left.read_bytes() == right.read_bytes():
                 continue
             if name.suffix == '.json':
-                equal = same(json.loads(left.read_text()), json.loads(right.read_text()))
+                equal = same(json.loads(left.read_text(encoding='utf-8')), json.loads(right.read_text(encoding='utf-8')))
             elif name.suffix == '.csv':
                 equal = same(read_csv(left), read_csv(right))
             else:

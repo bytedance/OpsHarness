@@ -28,7 +28,7 @@ COMBIDX=np.array(list(itertools.combinations(range(10),5)))
 
 def parse(path, methods):
     data={}; extra=[]; model=None
-    for line_no,line in enumerate(path.read_text().splitlines(),1):
+    for line_no,line in enumerate(path.read_text(encoding='utf-8').splitlines(),1):
         if line.startswith('### '): model=line[4:].strip()
         if not line.startswith('|'): continue
         cells=[c.strip() for c in line.strip().strip('|').split('|')]
@@ -99,7 +99,7 @@ def adjust(rows,label,extra=False):
 def analyze(old_source,new_source,out,context_path):
     old,old_extra=parse(old_source,OLD); new,new_extra=parse(new_source,NEW); records={**old,**new}
     hashes={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in [old_source,new_source]}
-    context=json.loads(context_path.read_text()) if context_path.exists() else {}
+    context=json.loads(context_path.read_text(encoding='utf-8')) if context_path.exists() else {}
     if context.get('source_sha256')!=hashes: context={}
     issues=[]; cells=[]; raw=[]
     for key,item in records.items():
@@ -166,7 +166,7 @@ def analyze(old_source,new_source,out,context_path):
                 counts=dict(new_method_system_cells=72,new_metric_arrays=len(new),new_values=len(new)*5,old_metric_arrays=len(old),all_metric_arrays=len(records),all_values=len(records)*5,excluded_new_trailing_values=len(new_extra)*5,new_zero_sd_cells=sum(r['sd']==0 and r['method'] in NEW for r in cells),issues=len(issues)),
                 cells=cells,aggregates=aggregates,datasets=datasets,full_comparisons=full,exploratory_comparisons=contrasts,dataset_comparisons=dcomparisons,system_comparisons=scomparisons,leave_one_system_out=loo,across_models=across,issues=issues,duplicate_new_metric_arrays=duplicate_arrays,excluded_columns=old_extra+new_extra)
     out.mkdir(parents=True,exist_ok=True)
-    (out/'analysis_results.json').write_text(json.dumps(result,ensure_ascii=False,indent=2,allow_nan=False)+'\n')
+    (out/'analysis_results.json').write_text(json.dumps(result,ensure_ascii=False,indent=2,allow_nan=False)+'\n', encoding='utf-8')
     for name,rows in [('raw_run_values',raw),('cell_statistics',cells),('aggregate_statistics',aggregates),('dataset_statistics',datasets),('full_comparisons',full),('new_vs_old_exploratory',contrasts),('dataset_comparisons',dcomparisons),('system_comparisons',scomparisons),('leave_one_system_out',loo),('across_model_means',across),('audit_issues',issues),('excluded_trailing_columns',old_extra+new_extra)]: write_csv(out/(name+'.csv'),rows)
     return result
 

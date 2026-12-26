@@ -46,7 +46,7 @@ def canonical(label):
 def parse(path):
     records, reported, extra_columns = {}, {}, []
     section = model = None
-    for line_no, line in enumerate(path.read_text().splitlines(), 1):
+    for line_no, line in enumerate(path.read_text(encoding='utf-8').splitlines(), 1):
         if line.startswith('## '):
             section = line[3:].strip()
         elif line.startswith('### '):
@@ -149,7 +149,7 @@ def compare(x, y):
 
 def write_csv(path, rows, empty_fields=None):
     fields = list(dict.fromkeys(k for row in rows for k in row)) or empty_fields or ['status']
-    with path.open('w', newline='') as f:
+    with path.open('w', encoding='utf-8', newline='') as f:
         writer = csv.DictWriter(f, fieldnames=fields)
         writer.writeheader()
         for row in rows:
@@ -165,7 +165,7 @@ def analyze(source, out):
     records, reported, extra_columns = parse(source)
     source_hash=hashlib.sha256(source.read_bytes()).hexdigest()
     context_path=source.parent/'multi_run_analysis_context.json'
-    context=json.loads(context_path.read_text()) if context_path.exists() else {}
+    context=json.loads(context_path.read_text(encoding='utf-8')) if context_path.exists() else {}
     if context.get('source_sha256')!=source_hash:
         context={}
     redundant_confirmed=context.get('trailing_column_is_redundant') and context.get('exclude_trailing_column')
@@ -328,7 +328,7 @@ def analyze(source, out):
                    extra_columns=extra_columns,unlabeled_column_audit=extra_audit,
                    secondary_metric_comparisons=secondary,all_metric_comparisons=all_metric,
                    dataset_summaries=dataset_summaries,leave_one_system_out=leave_one_system)
-    (out/'analysis_results.json').write_text(json.dumps(payload, ensure_ascii=False, indent=2, allow_nan=False)+'\n')
+    (out/'analysis_results.json').write_text(json.dumps(payload, ensure_ascii=False, indent=2, allow_nan=False)+'\n', encoding='utf-8')
     for name, rows in [('raw_run_values',raw_rows), ('cell_statistics',cell_stats), ('aggregate_statistics',aggregates),
                        ('aggregate_run_values',run_rows), ('reported_vs_recomputed',discrepancies), ('audit_issues',issues),
                        ('a1_method_comparisons',comparisons), ('a1_system_comparisons',system_comparisons), ('across_model_means',across_models),
