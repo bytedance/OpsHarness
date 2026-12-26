@@ -143,3 +143,22 @@ def test_paper_table_matches_archived_observations():
     for key, values in rows.items():
         cells = [names.get(key, key), *(values[m] for m in models), averages[key]]
         assert "| " + " | ".join(cells) + " |" in readme
+
+
+def test_revision_check_without_utf8_mode(tmp_path):
+    # A C locale on POSIX and the native code page on Windows both exercise
+    # the packaged UTF-8 inputs without requiring a particular system locale.
+    from importlib.metadata import PackageNotFoundError, version
+
+    try:
+        pinned = version("numpy") == "2.1.3" and version("scipy") == "1.15.3"
+    except PackageNotFoundError:
+        pinned = False
+    if not pinned:
+        pytest.skip("install results/revision/requirements.txt to rebuild the numerical tables")
+    env = dict(os.environ, LC_ALL="C", PYTHONCOERCECLOCALE="0", PYTHONUTF8="0")
+    result = subprocess.run(
+        [sys.executable, str(ROOT / "results/revision/reproduce.py"), "--check"],
+        cwd=tmp_path, env=env, capture_output=True, encoding="utf-8", errors="replace",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr

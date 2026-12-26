@@ -189,7 +189,7 @@ def run():
     for r in cells:duplicates[(r['denominator'],tuple(r['counts']))].append({k:r[k] for k in ['model','method','dataset','fold']})
     duplicate_arrays=[dict(denominator=k[0],counts=list(k[1]),cells=v) for k,v in duplicates.items() if len(v)>1]
     sources=[SOURCE,main_source,new_source,ROOT/context['split_definition_source'],ROOT/'context/family-evidence-scope.json']
-    result=dict(analysis_date='2026-11-09',source_sha256={str(p.relative_to(ROOT)):digest(p) for p in sources},context=context,
+    result=dict(analysis_date='2026-11-09',source_sha256={p.relative_to(ROOT).as_posix():digest(p) for p in sources},context=context,
         models=MODELS,methods=METHODS,datasets_order=DATASETS,denominators=DENOMS,held_out_families=FAMILIES,
         counts=dict(arrays=len(cells),scalars=sum(len(r['counts']) for r in cells),invalid_arrays=len(invalid),zero_sd_cells=sum(r['zero_observed_variance'] for r in cells),duplicate_array_groups=len(duplicate_arrays)),
         cells=cells,dataset_statistics=datasets,dataset_comparisons=comparisons,fold_comparisons=fold_comparisons,
