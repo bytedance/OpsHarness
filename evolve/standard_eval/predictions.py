@@ -839,18 +839,11 @@ def normalize_rcaeval_candidate_mapping(
 def normalize_rcaeval_prediction_candidates(parsed: dict[str, Any]) -> list[dict[str, Any]]:
     mappings = rcaeval_candidate_mappings(parsed)
     fallback = parsed if len(mappings) <= 1 else {}
-    candidates = [
-        prediction
+    # A candidate with an unknown reason still occupies its submitted rank.
+    return [
+        normalize_rcaeval_candidate_mapping(mapping, fallback=fallback)
         for mapping in mappings
-        if (
-            prediction := normalize_rcaeval_candidate_mapping(
-                mapping,
-                fallback=fallback,
-            )
-        )
-        and is_rcaeval_prediction_obj_meaningful(prediction)
     ]
-    return candidates[:MAX_ROOT_CAUSE_CANDIDATES]
 
 
 def normalize_rcaeval_prediction_mapping(parsed: dict[str, Any]) -> dict[str, Any]:
@@ -867,9 +860,16 @@ def is_rcaeval_prediction_obj_meaningful(prediction: dict[str, Any]) -> bool:
 
 def normalize_rcaeval_prediction(raw_output: str) -> str:
     best_candidates: list[dict[str, Any]] = []
+    best_score = (0, 0)
     for parsed in iter_mapping_candidates(raw_output):
         candidates = normalize_rcaeval_prediction_candidates(parsed)
-        if len(candidates) > len(best_candidates):
+        recognized = sum(is_rcaeval_prediction_obj_meaningful(c) for c in candidates)
+        if not recognized and not numbered_mapping_values(parsed):
+            continue
+        # Prefer a meaningful answer block, then its full ranking over a nested root.
+        score = (recognized, len(candidates))
+        if score > best_score:
+            best_score = score
             best_candidates = candidates
 
     if not best_candidates:
@@ -895,7 +895,10 @@ def is_rcaeval_prediction_meaningful(raw_prediction: str) -> bool:
     parsed = parse_candidate(raw_prediction)
     if not parsed:
         return False
-    return bool(normalize_rcaeval_prediction_candidates(parsed))
+    return any(
+        is_rcaeval_prediction_obj_meaningful(candidate)
+        for candidate in normalize_rcaeval_prediction_candidates(parsed)
+    )
 
 
 def split_component_string(value: str) -> list[str]:

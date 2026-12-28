@@ -131,6 +131,37 @@ def test_rcaeval_disk_io_is_a_term_not_a_substring(wording, label):
     assert sc["Top1Correct"]
 
 
+def test_rcaeval_unknown_reason_does_not_abort_batch():
+    from evaluation.evaluate_predictions import evaluate_rows
+
+    cpu = _root("cartservice", "cpu")
+    unknown = _root("cartservice", "connection failure")
+    truths = []
+    predictions = []
+    for query_id, root in (("q1", unknown), ("q2", cpu)):
+        key = dict(dataset="rcaeval", system="ob", incident_id="case", query_id=query_id)
+        truths.append({**key, "root_causes": [cpu]})
+        predictions.append({**key, "method": "agent", "run_id": "1", "status": "ok",
+                            "answer": {"1": root}})
+
+    result = evaluate_rows(truths, predictions, methods=["agent"], runs=["1"])
+    assert [row["metrics"] for row in result["scores"]] == [
+        {"A@1": 0, "A@3": 0, "A@5": 0},
+        {"A@1": 1, "A@3": 1, "A@5": 1},
+    ]
+
+
+@pytest.mark.parametrize(("rank", "expected"), [
+    (2, (False, True, True)),
+    (4, (False, False, True)),
+])
+def test_rcaeval_unknown_reasons_keep_their_rank(rank, expected):
+    unknown = _root("cartservice", "connection failure")
+    cpu = _root("cartservice", "cpu")
+    result = score.score_text(_answer(*([unknown] * (rank - 1)), cpu), [cpu], "rcaeval-ob")
+    assert tuple(result[f"Top{k}Correct"] for k in (1, 3, 5)) == expected
+
+
 def test_rcabench_reason_normalized_to_label():
     text = _answer(_root("checkoutservice", "pod was killed"))
     truth = [{"root cause component": "checkoutservice", "root cause reason": "pod-kill"}]
