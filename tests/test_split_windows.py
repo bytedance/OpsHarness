@@ -42,6 +42,7 @@ def _reference(left, right=None):
 
 def test_within_and_cross_split_window_reports_match_pairwise_reference():
     rows = _rows()
+    rows.append(dict(rows[0], incident_id="empty", end=rows[0]["start"]))
     for order in (rows, rows[::-1]):
         left = order[:40] + order[:12]  # several queries for one incident count once
         for right in (None, [], order[15:], order):

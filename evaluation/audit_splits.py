@@ -52,18 +52,35 @@ def novelty(history, test, family_scope="system"):
 
 def overlap_windows(left, right=None):
     """Half-open [start,end), same dataset/system, unique incident pairs."""
-    left_unique = {incident_key(r): r for r in left}
-    right_unique = {incident_key(r): r for r in right} if right is not None else None
-    pairs = (combinations(left_unique.items(), 2) if right_unique is None else
-             ((a, b) for a in left_unique.items() for b in right_unique.items()))
+    # Sweep each scope independently. End events precede starts at the same
+    # instant, so touching windows are never paired.
+    scopes = defaultdict(list)
+    for side, rows in enumerate((left,) if right is None else (left, right)):
+        unique = {incident_key(r): r for r in rows}
+        for index, (key, row) in enumerate(unique.items()):
+            start, end = instant(row["start"]), instant(row["end"])
+            if end <= start:
+                continue
+            scopes[key[:2]].extend(((start, 1, side, index, key, end),
+                                    (end, 0, side, index, key, end)))
     found = []
-    for (ak, a), (bk, b) in pairs:
-        if ak[:2] != bk[:2] or ak == bk:
-            continue
-        lo = max(instant(a["start"]), instant(b["start"]))
-        hi = min(instant(a["end"]), instant(b["end"]))
-        if lo < hi:
-            found.append({"left": list(ak), "right": list(bk), "overlap_seconds": (hi - lo).total_seconds()})
+    for events in scopes.values():
+        active = ({}, {})
+        for when, starting, side, index, key, end in sorted(events):
+            if not starting:
+                del active[side][key]
+                continue
+            peers = active[0 if right is None else 1 - side]
+            for other, (other_index, other_end) in peers.items():
+                if other == key:
+                    continue
+                # Cross-split rows always retain their original side. Within
+                # one split, retain the pair orientation of the input catalog.
+                first = index < other_index if right is None else side == 0
+                a, b = (key, other) if first else (other, key)
+                found.append({"left": list(a), "right": list(b),
+                              "overlap_seconds": (min(end, other_end) - when).total_seconds()})
+            active[side][key] = (index, end)
     return sorted(found, key=canonical)
 
 
