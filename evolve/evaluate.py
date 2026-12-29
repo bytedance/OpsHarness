@@ -47,7 +47,7 @@ _CLOCK_RE = re.compile(r"\b\d{1,2}:\d{2}(?::\d{2})?\b")
 # Trajectory helpers
 # --------------------------------------------------------------------------- #
 def load_trajectory(path: str | Path) -> dict:
-    with open(path) as f:
+    with open(path, encoding="utf-8") as f:
         return json.load(f)
 
 
@@ -233,7 +233,7 @@ def write_label(traj_path: str | Path, label: dict) -> Path:
 
 def load_label(traj_path: str | Path) -> dict | None:
     p = label_path_for(traj_path)
-    return json.loads(p.read_text()) if p.exists() else None
+    return json.loads(p.read_text(encoding="utf-8")) if p.exists() else None
 
 
 # --------------------------------------------------------------------------- #
