@@ -233,7 +233,8 @@ def _prediction(task, result, config):
         roots = parse_prediction(result.get("text", ""), task["dataset"])["root_causes"]
         try:
             validate_roots(roots, truth=False)
-            if not roots or any(not any(v for v in root.values()) for root in roots):
+            # Empty slots preserve the original ranking; reject only if all slots are empty.
+            if not any(any(root.values()) for root in roots):
                 raise ValueError("no nonempty canonical prediction")
             row["root_causes"] = roots
         except (ValueError, TypeError) as exc:
