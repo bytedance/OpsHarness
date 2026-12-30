@@ -89,6 +89,7 @@ def turnover(manifests, rows=(), refresh_every=10, test_rows=(), history_rows=No
     groups = defaultdict(dict)
     issues = []
     retries = 0
+    reported_sources = set()
     catalog = {incident_key(r): r for r in rows}
     # The historical catalog is authoritative for gate membership. A supplied
     # verification export must not override the historical query's identity/task.
@@ -103,6 +104,16 @@ def turnover(manifests, rows=(), refresh_every=10, test_rows=(), history_rows=No
         p = data["parameters"]
         key = (p["dataset"], p["system"])
         evolution = p["evolution_id"]
+        # A changed retry can reveal a new conflict. Count each incident once per evolution.
+        sources = {(*key, i) for i in p["source_incident_ids"]}
+        recorded = {(*key, i) for i in p.get("evaluation_test_incident_ids", [])}
+        recorded.update(tuple(q[:3]) for q in p.get("evaluation_test_query_keys", [])
+                        if isinstance(q, list) and len(q) == 4)
+        for source in sorted((sources & tests) | (sources & recorded)):
+            if (evolution, source) not in reported_sources:
+                reported_sources.add((evolution, source))
+                issues.append({"type": "manifest_source_test_leakage", "path": str(path),
+                               "incident": list(source)})
         ids = {incident_key(r) for r in data["members"]}
         if len(ids) != len(data["members"]) or len(ids) != data["selected_incident_count"]:
             issues.append({"type": "invalid_manifest_membership", "path": str(path)})
