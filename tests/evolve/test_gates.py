@@ -7,6 +7,7 @@ Both gate on the aligned headline metric **Top-1 accuracy** (the agent's #1 answ
 mean tokens as the cost axis. **Avg Score** is reported separately.
 """
 
+import json
 import math
 import sys
 from pathlib import Path
@@ -16,7 +17,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from evaluation.public_verdict import public_verdict  # noqa: E402
-from evolve import evaluate  # noqa: E402
+from evolve import evaluate, run  # noqa: E402
 from evolve.verification import _metrics  # noqa: E402
 
 
@@ -130,3 +131,51 @@ def test_tied_accuracy_and_cost_only_pass_non_regression():
     assert gate["non_regression"] and not gate["strictly_better"]
     after = agg(math.nextafter(0.5, 0), 0.6, 1003)
     assert not evaluate.compare_batches(before, after)["non_regression"]
+
+
+def _compare_cli(tmp_path, before, after):
+    left, right = tmp_path / "before.json", tmp_path / "after.json"
+    left.write_text(json.dumps(before), encoding="utf-8")
+    right.write_text(json.dumps(after), encoding="utf-8")
+    return run.main(["--dataset", "demo", "compare", "--before", str(left), "--after", str(right)])
+
+
+def test_compare_does_not_reward_a_missing_label(tmp_path, capsys):
+    paths = [tmp_path / name for name in ("hit.json", "miss.json")]
+    for p in paths:
+        p.write_text("{}", encoding="utf-8")
+    for p, hit in zip(paths, [True, False]):
+        score = dict(status="ok", dataset="demo", subset="", Top1Correct=hit,
+                     Correct=hit, Partial=False, Score=int(hit))
+        evaluate.write_label(p, {"score": score, "cost": {"total_tokens": 1000}})
+    before = run.cmd_aggregate(paths, None, None, "demo")
+    evaluate.label_path_for(paths[1]).unlink()
+    after = run.cmd_aggregate(paths, None, None, "demo")
+    assert before["aggregate"]["top1_accuracy"] == 0.5
+    assert after["aggregate"]["top1_accuracy"] == 1
+    assert _compare_cli(tmp_path, before, after) == 2
+    result = capsys.readouterr()
+    assert "unlabeled" in result.err and not result.out
+
+
+@pytest.mark.parametrize("flag", ["missing_baseline", "stale_baseline"])
+def test_compare_checks_baseline_inventory(tmp_path, capsys, flag):
+    before = {"baseline_aggregate": agg(0.5, 0.5, 1000), flag: ["case-1"]}
+    assert _compare_cli(tmp_path, before, agg(1, 1, 1000)) == 2
+    assert flag in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("counts", [dict(n_labels=3, n_scored=2), dict(n_scored=1)])
+def test_compare_rejects_inconsistent_counts(tmp_path, counts):
+    before = {"n_cases": 2, "baseline_aggregate": dict(agg(0.5, 0.5, 1000), n_scored=2)}
+    assert _compare_cli(tmp_path, before, dict(agg(1, 1, 1000), **counts)) == 2
+
+
+def test_compare_accepts_complete_and_legacy_inputs(tmp_path, capsys):
+    left, right = agg(0.5, 0.5, 1000), agg(1, 1, 1000)
+    baseline = {"baseline_aggregate": dict(left, n_scored=2), "n_cases": 2,
+                "stale_baseline": [], "missing_baseline": []}
+    complete = {"aggregate": dict(right, n_scored=2), "n_labeled": 2, "unlabeled": []}
+    for a, b in [(baseline, complete), (left, right), (left, complete)]:
+        assert _compare_cli(tmp_path, a, b) == 0
+        assert '"strictly_better": true' in capsys.readouterr().out

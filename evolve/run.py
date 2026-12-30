@@ -170,6 +170,31 @@ def cmd_aggregate(paths: list[str], session_id: str | None, project: str | None,
             "labels": labels, "aggregate": ev.aggregate(labels)}
 
 
+def _comparison_input(path: str) -> tuple[dict, int | None]:
+    """Check any supplied inventory before discarding the aggregate wrapper."""
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError("expected an aggregate object")
+    metrics = data.get("aggregate", data.get("baseline_aggregate", data))
+    if not isinstance(metrics, dict):
+        raise ValueError("expected an aggregate object")
+
+    # Bare historical aggregates can lack counts. Never infer a count from a mean.
+    count = None
+    for record in (data, metrics):
+        for key in ("unlabeled", "missing_baseline", "stale_baseline"):
+            if key in record and record[key] != []:
+                raise ValueError(f"{key} must be empty before comparing batches")
+        for key in ("n_cases", "n_trajectories", "n_labeled", "n_labels", "n_scored"):
+            if key not in record:
+                continue
+            n = record[key]
+            if type(n) is not int or n < 1 or (count is not None and count != n):
+                raise ValueError(f"incomplete or inconsistent batch counts: {key}")
+            count = n
+    return metrics, count
+
+
 def cmd_batch(args, dataset: str) -> dict:
     tb_path = _utils.dataset_dir(dataset) / "evolve" / "test_batch.json"
     if not tb_path.exists():
@@ -471,10 +496,11 @@ def main(argv: list[str] | None = None) -> int:
         elif args.cmd == "aggregate":
             _emit(cmd_aggregate(args.paths, args.session_id, args.project, dataset))
         elif args.cmd == "compare":
-            def _agg(path):
-                data = json.loads(Path(path).read_text())
-                return data.get("aggregate") or data.get("baseline_aggregate") or data
-            _emit(ev.compare_batches(_agg(args.before), _agg(args.after)))
+            before, n = _comparison_input(args.before)
+            after, m = _comparison_input(args.after)
+            if n is not None and m is not None and n != m:
+                raise ValueError("before/after case counts differ")
+            _emit(ev.compare_batches(before, after))
         elif args.cmd == "batch":
             _emit(cmd_batch(args, dataset))
         elif args.cmd == "stage":
