@@ -379,10 +379,7 @@ def _source(dataset, path):
         raise ValueError("source identity or prediction differs from label")
     steps = trace_steps(traj, track_failures=True)
     task = " ".join(ev.original_task(traj["command_args"]).split())
-    window = ev.task_window(traj)
-    # A shared time window counts only once. Without an explicit incident or a
-    # window, repetitions can be contrasted but cannot establish recurrence.
-    group = traj.get("incident_id") or (window if all(window) and window[0] != window[1] else None)
+    group = traj.get("incident_id") or None
     row = dict(
         id=name,
         split="D+" if label["verdict"]["final_correct"] else "D-",
@@ -411,13 +408,13 @@ def _incident_groups(tasks, hints):
         keys = [("task", task.casefold())]
         if hints[name] is not None:
             keys.append(("incident", hints[name]))
-        window = ev.task_window({"command_args": task})
-        if all(window) and window[0] != window[1]:
+        if window := ev.incident_window(task):
             keys.append(("window", window))
         for key in keys:
             other = owners.setdefault(key, name)
             parent[find(name)] = find(other)
-    reliable = {find(name) for name, value in hints.items() if value is not None}
+    # A repeated question alone cannot establish independent evidence.
+    reliable = {find(name) for (kind, _), name in owners.items() if kind in ("incident", "window")}
     return {name: find(name) if find(name) in reliable else None for name in tasks}
 
 

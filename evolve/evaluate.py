@@ -29,7 +29,7 @@ from __future__ import annotations
 import json
 import math
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from fractions import Fraction
 from pathlib import Path
 
@@ -115,6 +115,103 @@ def task_window(traj: dict) -> tuple[str | None, str | None]:
     """The diagnosed window — from the command args (the task it was given)."""
     s, e = _extract_window(original_task(traj.get("command_args") or ""))
     return (s, e)
+
+
+# Include offsets in each match so +08:00 cannot become a second clock.
+_INCIDENT_TIME = re.compile(
+    rf"(?:(?P<day>{_DATE_RE.pattern})[ T])?"
+    r"(?<![\d:])(?P<clock>\d{1,2}:\d{2}(?::\d{2})?)(?:[.,](?P<fraction>\d+))?"
+    r"(?: ?(?P<zone>UTC ?[+-](?!\d{4}[-/]\d)\d+(?::\d+)*"
+    r"|[+-]\d{2}:?\d{2}(?![:\d]|[-/]\d)|(?:Z|UTC)(?![A-Za-z0-9_])))?"
+)
+_RANGE_SEPARATOR = re.compile(r" to | ?[-–] ?")
+# The English dates accepted by _DATE_RE should not depend on LC_TIME.
+_MONTHS = {
+    name: i
+    for i, month in enumerate(
+        "January February March April May June July August "
+        "September October November December".split(), 1
+    )
+    for name in (month, month[:3])
+}
+
+
+def _incident_stamp(match, shared_day: str, default_zone: str = "") -> tuple[datetime, str]:
+    day = match["day"] or shared_day
+    if day[0].isdigit():
+        year, month, number = re.split(r"[-/]", day)
+    else:
+        name, number, year = day.replace(",", "").split()
+        month = _MONTHS.get(name.rstrip("."), 0)
+    hour, rest = match["clock"].split(":", 1)
+    zone = match["zone"] or default_zone
+    tail = match.string[match.end():]
+    # Do not accept a dangling offset sign as UTC or consume a date separator.
+    if zone == "UTC" and re.match(r"[+-](?! ?\d{4}[-/]\d)(?=$|[\s.,;!?])", tail):
+        raise ValueError("incomplete UTC offset")
+    if zone and re.match(r"[.,]\d", tail):
+        raise ValueError("fractional offset")
+    zone = "Z" if zone == "UTC" else zone.removeprefix("UTC").strip()
+    if zone.startswith(("+", "-")):
+        # Validate the whole offset. fromisoformat would carry excess minutes.
+        if not re.fullmatch(r"[+-](?:\d{1,2}(?::[0-5]\d)?|\d{2}[0-5]\d)", zone):
+            raise ValueError("invalid UTC offset")
+        zone = zone.zfill(6 if ":" in zone else 3)  # UTC+5:30 and UTC+8
+    stamp = f"{year}-{month:0>2}-{number:0>2}T{hour:0>2}:{rest}{zone}"
+    # Keep digits beyond datetime's microsecond precision.
+    return datetime.fromisoformat(stamp), (match["fraction"] or "").rstrip("0")
+
+
+def _incident_key(when: datetime, fraction: str) -> str:
+    aware = when.tzinfo is not None
+    if aware:
+        when = when.astimezone(timezone.utc).replace(tzinfo=None)
+    precision = "seconds" if when.second or fraction else "minutes"
+    base = when.isoformat(" ", timespec=precision)
+    return base + ("." + fraction if fraction else "") + ("Z" if aware else "")
+
+
+def incident_window(task: str) -> tuple[str, str] | None:
+    """Compare exact endpoints without changing stored labels or assuming a local zone."""
+    # Strip the dataset binding before folding whitespace, as in mining.
+    text = " ".join(original_task(task).split()).replace("\N{MINUS SIGN}", "-")
+    date = _DATE_RE.search(text)
+    clocks = list(_INCIDENT_TIME.finditer(text))
+    if not date or not clocks:
+        return None
+    dated = [c for c in clocks if c["day"]]
+    share_utc = False
+    if len(dated) >= 2:
+        # Prefer two explicit dates over incidental clocks in the question.
+        clocks = dated
+    elif clocks[0]["day"]:
+        # In "10:00-10:30 UTC" the dash looks like an offset sign. Only split
+        # a complete start timestamp from an end clock with its own UTC marker.
+        for sep in _RANGE_SEPARATOR.finditer(text, clocks[0].end("clock")):
+            left = _INCIDENT_TIME.fullmatch(text, clocks[0].start(), sep.start())
+            if not left:
+                break
+            right = _INCIDENT_TIME.match(text, sep.end())
+            if right and not right["day"] and right[0].endswith(" UTC"):
+                clocks = [left, right]
+                share_utc = True
+                break
+    if len(clocks) < 2:
+        return None
+    first, last = clocks[:2]
+    day = dated[0]["day"] if dated else date[0]
+    one_date = first["day"] is not None and last["day"] is None
+    try:
+        a = _incident_stamp(first, day, "UTC" if share_utc else "")
+        b = _incident_stamp(last, day)
+        if one_date and a[0].tzinfo == b[0].tzinfo and b < a:
+            b = b[0] + timedelta(days=1), b[1]
+        start, end = _incident_key(*a), _incident_key(*b)
+    except (ValueError, OverflowError):
+        if any(c["zone"] or c["fraction"] for c in (first, last)):
+            return None  # The label display would discard this information.
+        start, end = _extract_window(text)
+    return (start, end) if start and end and start != end else None
 
 
 # --------------------------------------------------------------------------- #

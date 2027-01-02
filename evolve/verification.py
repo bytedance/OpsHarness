@@ -134,8 +134,13 @@ def _case(row, ds, source):
     ):
         raise ValueError("each case requires an id and a truth-free task")
     window = ev.task_window({"command_args": task})
-    usable = all(window) and window[0] != window[1]
-    incident = row.get("incident_id") or (" ".join(window) if usable else None)
+    key = ev.incident_window(task)
+    display = list(window) if key and all(window) and window[0] != window[1] else None
+    incident = row.get("incident_id")
+    if not incident and key:
+        # Retain old implicit IDs only if the display still identifies both endpoints.
+        legacy = " ".join(display or ())
+        incident = legacy if legacy and ev.incident_window(legacy) == key else " ".join(key)
     if not isinstance(incident, str) or not incident.strip():
         raise ValueError("incident_id required for tasks with no explicit window")
     tol = row.get("time_tolerance_minutes", 1)
@@ -165,7 +170,7 @@ def _case(row, ds, source):
         truth=gt,
         full=full,
         tolerance=tol,
-        window=list(window) if usable else None,
+        window=display,
     )
 
 
@@ -188,11 +193,18 @@ def _membership(rows):
         sets["id"].add(r["case_id"])
         sets["incident"].add(r["incident_id"].strip())
         sets["task"].add(" ".join(r["task"].lower().split()))
-        if r["window"]:
-            sets["window"].add(tuple(r["window"]))
+        # Recompute from the original task. Stored windows can omit offsets.
+        if window := ev.incident_window(r["task"]):
+            sets["window"].add(window)
     if not rows or len(sets["id"]) != len(rows) or len(sets["task"]) != len(rows):
         raise ValueError("empty cohort or duplicate query")
     return sets
+
+
+def _check_disjoint(source, bed):
+    a, b = _membership(source), _membership(bed)
+    if any(a[k] & b[k] for k in a):
+        raise ValueError("source and B overlap")
 
 
 def pipeline_identity(agent):
@@ -249,9 +261,7 @@ def prepare(root, sr, sources, agent_cli, model, effort):
         row["initial"] = initial_observation(ev.load_trajectory(entry["trajectory"]), row, ds)
         source.append(row)
     bed = _bed(root, ds)
-    a, b = _membership(source), _membership(bed)
-    if any(a[k] & b[k] for k in a):
-        raise ValueError("source and B overlap")
+    _check_disjoint(source, bed)
     control = _plane(root, ds)
     if _plane(sr, ds) != control:
         raise ValueError("stage instructions differ from live")
@@ -290,6 +300,7 @@ def _plan(root, sr, *, source_only):
             or _bed(root, ds) != plan["bed"]
         ):
             raise ValueError("plan or frozen verification membership changed")
+        _check_disjoint(plan["source"], plan["bed"])
     if pipeline_identity(plan["settings"]["agent_cli"]) != plan["settings"].get("pipeline"):
         raise ValueError("runner changed since baseline")
     if _plane(root, ds) != plan["control"] or _plane(sr, ds) != plan["control"]:

@@ -302,6 +302,38 @@ class MiningTests(unittest.TestCase):
         self.assertEqual(report["tool_candidates"][0]["support"], 2)
         self.assertNotIn("private-ticket", json.dumps(report))
 
+    def _tool_source(self, name, task):
+        path = self.dir / (name + ".json")
+        traj = make_traj(name, task, [GOOD], [call(CMD)])
+        traj["incident_id"] = "event-" + name
+        path.write_text(json.dumps(traj))
+        ev.write_label(path, ev.build_label(traj, TRUTH, dataset=DS))
+        return path
+
+    def test_same_instant_is_not_independent_tool_support(self):
+        for name, task in [
+            ("a", "2025-01-15  10:00 to 10:30 UTC latency"),
+            ("b", "Jan 15, 2025 10:00 UTC to 10:30 UTC CPU"),
+            ("c", "2025-01-15 18:00+08:00 to 18:30+08:00 memory"),
+            ("d", "2025-01-15 10:00+08:00 to 10:30+08:00 delay"),
+        ]:
+            self.paths.append(self._tool_source(name, task))
+        for paths in (self.paths, self.paths[::-1]):
+            self.assertEqual(mine(DS, paths)["tool_candidates"][0]["support"], 2)
+        result = mine(DS, self.paths[:3])
+        self.assertEqual(result["recurring"], [])
+        self.assertEqual(result["tool_candidates"], [])
+
+    def test_dashed_ranges_do_not_add_tool_support(self):
+        ref = self._tool_source("a", "2025-01-15 10:00 to 10:30 UTC latency")
+        other = self._tool_source("c", "2025-01-15 11:00 to 11:30 UTC memory")
+        for sep in (" - ", "–", "-"):
+            same = self._tool_source("b", f"2025-01-15 10:00{sep}10:30 UTC CPU")
+            for pair in ([ref, same], [same, ref]):
+                self.assertEqual(mine(DS, pair)["tool_candidates"], [], sep)
+                candidates = mine(DS, pair + [other])["tool_candidates"]
+                self.assertEqual([row["support"] for row in candidates], [2], sep)
+
     def test_cross_window_incident_alias_is_transitive(self):
         for name, day in (("a", 1), ("b", 2), ("c", 2), ("d", 1)):
             self.row(name, day, [GOOD], [call(CMD)])
@@ -1268,6 +1300,89 @@ class GateTests(StageFixture):
         with self.assertRaises(ValueError):
             self.prepare()
 
+    def _window_pair(self, left, right):
+        src = self.sources[0]
+        src["task"] = left + " latency"
+        path = Path(src["trajectory"])
+        traj = make_traj("d4", src["task"], [BAD])
+        path.write_text(json.dumps(traj))
+        ev.write_label(path, ev.build_label(traj, TRUTH, dataset=DS))
+        self.bcases[0]["task"] = right + " CPU"
+        self.write_bed()
+        return path
+
+    def _reject_pair(self, left, right):
+        self._window_pair(left, right)
+        with self.assertRaisesRegex(ValueError, "source and B overlap"):
+            self.prepare()
+        self.assertEqual(self.calls, [])
+
+    def test_readme_range_cannot_also_enter_bed(self):
+        self._reject_pair("2025-01-15 10:00 to 10:30 UTC", "2025-01-15 18:00+08:00 to 18:30+08:00")
+
+    def test_dashed_ranges_cannot_also_enter_bed(self):
+        ref = "2025-01-15 10:00 to 10:30 UTC"
+        for sep in (" - ", "–", "-"):
+            dashed = f"2025-01-15 10:00{sep}10:30 UTC"
+            self._reject_pair(ref, dashed)
+            self._reject_pair(dashed, ref)
+
+    def test_same_window_with_extra_whitespace(self):
+        self._reject_pair("2025-01-15  10:00 to 10:30 UTC", "2025-01-15 18:00+08:00 to 18:30+08:00")
+
+    def test_same_window_with_english_month(self):
+        named = "Jan 15, 2025 10:00 UTC to 10:30 UTC"
+        self._reject_pair(named, named)
+
+    def test_same_window_with_explicit_seconds(self):
+        self._reject_pair("2025-01-15 10:00 to 10:30", "2025-01-15 10:00:00 to 10:30:00")
+
+    def test_different_instants_preserve_source_display_and_id(self):
+        local = "2025-01-15T10:00+08:00 to 2025-01-15T10:30+08:00"
+        path = self._window_pair(local, "2025-01-15T10:00Z to 2025-01-15T10:30Z")
+        self.assertEqual(self.prepare()["verification_queries"], 3)
+        source = verification._plan(self.root, self.sr, source_only=False)[-1]["source"][0]
+        self.assertEqual(source["window"], ev.load_label(path)["task"]["time_range"])
+        self.assertEqual(source["incident_id"], self.sources[0]["incident_id"])
+
+    def test_recheck_disjointness_of_an_older_plan(self):
+        self.bcases[0]["task"] = "2024-02-04 10:00:00 to 10:15:00 delay"
+        self.write_bed()
+
+        def legacy(task):
+            return ev.task_window({"command_args": task})
+
+        with patch.object(ev, "incident_window", legacy, create=True):
+            self.prepare()
+        with self.assertRaisesRegex(ValueError, "source and B overlap"):
+            self.replay("baseline")
+        self.assertEqual(self.calls, [])
+
+    def _recheck_dashed_source(self, sep):
+        dashed = f"2025-01-15 10:00{sep}10:30 UTC"
+        self._window_pair(dashed, "2025-01-15 10:00 to 10:30 UTC")
+        current = ev.incident_window
+
+        def legacy(task):
+            if task.startswith(dashed):
+                return None if sep == "-" else ("2025-01-15 10:00", "2025-01-15 10:30Z")
+            return current(task)
+
+        with patch.object(ev, "incident_window", legacy):
+            self.prepare()
+        with self.assertRaisesRegex(ValueError, "source and B overlap"):
+            self.replay("baseline")
+        self.assertEqual(self.calls, [])
+
+    def test_frozen_spaced_hyphen_range(self):
+        self._recheck_dashed_source(" - ")
+
+    def test_frozen_en_dash_range(self):
+        self._recheck_dashed_source("–")
+
+    def test_frozen_compact_hyphen_range(self):
+        self._recheck_dashed_source("-")
+
     def test_ordinary_misses_are_still_counted(self):
         from evolve.measurement import terminal_error
 
@@ -1950,6 +2065,108 @@ class ManifestTests(unittest.TestCase):
             )
             with self.assertRaises(ValueError):
                 source_manifest(DS, inputs)
+
+    def _window(self, task):
+        row = dict(case_id="b", incident_id="ref", task=task, truth=TRUTH)
+        return verification._membership([verification._case(row, DS, False)])["window"]
+
+    def test_window_identity_across_dates_and_offsets(self):
+        utc = "2024-02-29T23:50Z to 2024-03-01T00:10Z"
+        key = self._window(utc)
+        self.assertTrue(key)
+        for task in (
+            "2024-02-29 23:50 to 00:10 UTC",
+            "Feb. 29, 2024 23:50 to 00:10 UTC",
+            "February 29 2024 23:50Z to Mar 1, 2024 00:10Z",
+            "2024-03-01 07:50+08:00 to 08:10+08:00",
+            "2024-03-01 07:50 UTC+8 to 08:10 UTC+8",
+            "2024-02-29 23:50+00:00 to 00:10+00:00",
+            utc.replace(" to ", "-"),
+        ):
+            self.assertEqual(self._window(task), key, task)
+        plain = self._window(utc.replace("Z", ""))
+        self.assertTrue(plain)
+        self.assertEqual(self._window("2024-02-29 23:50 to 00:10"), plain)
+        self.assertNotEqual(self._window("Feb 29, 2024 23:50 to 00:10"), key)
+
+    def test_whitespace_is_folded_after_stripping_bindings(self):
+        key = self._window("2025-01-16T07:50+08:00 to 08:10+08:00")
+        self.assertTrue(key)
+        for gap in ("  ", "\t", "\n"):
+            self.assertEqual(self._window(f"2025-01-15{gap}23:50 to 00:10 UTC"), key)
+            self.assertEqual(self._window(f"2025-01-15 23:50 to 00:10{gap}UTC"), key)
+        self.assertFalse(self._window("2025-01-15 23:50\nOpsHarness dataset binding: 00:10 UTC"))
+
+    def test_only_shared_date_ranges_inherit_trailing_utc(self):
+        key = self._window("2025-01-15T10:00Z to 2025-01-15T10:30Z")
+        self.assertTrue(key)
+        self.assertEqual(self._window("2025-01-15 18:00+08:00 to 10:30 UTC"), key)
+        for text in ("10:00+08:00 to 10:30 UTC", "10:00 to 10:30", "10:00 alert at 10:30 UTC",
+                     "10:00 to 10:30 UTC +08:00", "10:00 to 2025-01-15 10:30 UTC",
+                     "10:10 UTC to 10:40 UTC", "10:00 UTC to 10:25 UTC"):
+            other = self._window("2025-01-15 " + text)
+            self.assertTrue(other, text)
+            self.assertNotEqual(other, key, text)
+
+    def test_dashed_ranges_share_utc_across_midnight(self):
+        key = self._window("2025-01-15T23:50Z to 2025-01-16T00:10Z")
+        self.assertTrue(key)
+        for sep in (" - ", "–", "-"):
+            self.assertEqual(self._window(f"2025-01-15 23:50{sep}00:10 UTC"), key, sep)
+
+    def test_dashed_ranges_preserve_explicit_start_offsets(self):
+        key = self._window("2025-01-15 10:00 to 10:30 UTC")
+        self.assertTrue(key)
+        for start in ("18:00+08:00", "05:00-05:00"):
+            self.assertEqual(self._window(f"2025-01-15 {start}-10:30 UTC"), key, start)
+
+    def test_negative_offset_is_not_a_second_clock(self):
+        for task in ("2025-01-15T10:00-05:00", "2025-01-15 10:00-10:30"):
+            self.assertFalse(self._window(task), task)
+            with self.assertRaisesRegex(ValueError, "incident_id required"):
+                verification._case(dict(case_id="b", task=task, truth=TRUTH), DS, False)
+        task = "2025-01-15 10:00-05:00 to 10:30-05:00"
+        shifted = self._window(task)
+        self.assertTrue(shifted)
+        self.assertEqual(shifted, self._window("2025-01-15 15:00 to 15:30 UTC"))
+        self.assertEqual(shifted, self._window(task + " UTC conversion"))
+        dated = "2025-01-15 10:00-05:00 UTC to 2025-01-15 10:30-05:00"
+        self.assertEqual(shifted, self._window(dated))
+        self.assertNotEqual(shifted, self._window("2025-01-15 10:00 to 10:30 UTC"))
+
+    def test_compact_range_does_not_consume_incomplete_offset(self):
+        self.assertFalse(self._window("2025-01-15 10:00-10:30 UTC+ 08:00"))
+
+    def test_unsupported_offset_does_not_fall_back_to_utc(self):
+        for suffix in ("UTC+530", "UTC+08:5", "UTC+8.5", "UTC+08:60", "UTC+", "UTC-", "UTC+ 08:00"):
+            self.assertFalse(self._window("2025-01-15 10:00 to 10:30 " + suffix), suffix)
+
+    def test_subseconds_survive_utc_conversion(self):
+        utc = "2024-02-29 23:55:00.125 to 00:05 UTC"
+        key = self._window(utc)
+        self.assertTrue(key)
+        self.assertEqual(self._window("2024-03-01 07:55:00.1250+08:00 to 08:05+08:00"), key)
+        self.assertNotEqual(self._window(utc.replace("125", "125000001")), key)
+
+    def test_implicit_id_keeps_lossless_display_only(self):
+        def case(task, **extra):
+            row = dict(case_id="b", task=task, truth=TRUTH, **extra)
+            return verification._case(row, DS, False)
+
+        task = "2025-01-15 10:00 to 10:30 UTC"
+        plain = case(task.removesuffix(" UTC"))
+        self.assertEqual(plain["incident_id"], " ".join(plain["window"]))
+        self.assertEqual(case(task)["window"], plain["window"])
+        self.assertEqual(case(task, incident_id="given")["incident_id"], "given")
+        local = case("2025-01-15 18:00+08:00 to 18:30+08:00")
+        self.assertEqual(case(task)["incident_id"], local["incident_id"])
+        utc = case("2025-01-15T10:00Z to 2025-01-15T10:30Z")
+        shifted = case("2025-01-15T10:00+08:00 to 2025-01-15T10:30+08:00")
+        self.assertEqual(utc["window"], shifted["window"])
+        self.assertNotEqual(utc["incident_id"], shifted["incident_id"])
+        with self.assertRaisesRegex(ValueError, "incident_id required"):
+            case("2024-02-04T10:00:00+08:00")
+        self.assertIsNone(case("2024-02-04T10:00:00+08:00", incident_id="mapped")["window"])
 
     def test_ambiguous_identity_needs_explicit_mapping(self):
         from evolve.verification import source_manifest
