@@ -52,3 +52,47 @@ def test_paired_bootstrap_preserves_query_and_system_weights(seed):
     for metric, values in zip(METRICS, distribution):
         assert actual["paired_comparison"]["metrics"][metric]["percentile_ci_pp"] == pytest.approx(
             [percentile(values, 0.1), percentile(values, 0.9)], abs=1e-12)
+
+
+def _paired_rows(dataset, pairs):
+    for query, (before, after) in enumerate(pairs):
+        for run in ("1", "2"):
+            for method, hit in (("baseline", before), ("candidate", after)):
+                yield dict(dataset=dataset, system="shared", incident_id="i",
+                           query_id=str(query), method=method, run_id=run, schema_version=1,
+                           metrics={"A@1": hit, "A@3": 1, "A@5": 1}, truth_digest="fixture",
+                           scoring_policy={"version": 1})
+
+
+def test_system_breakdown_exposes_offsetting_changes_without_reweighting():
+    # One gain on two queries offsets two losses on four queries.
+    rows = list(_paired_rows("openrca", [(0, 1), (1, 1)]))
+    rows.extend(_paired_rows("rcaeval", [(1, 0), (1, 0), (0, 0), (1, 1)]))
+    options = dict(method="candidate", baseline="baseline", bootstrap_samples=11)
+    original = analyze_rows(rows, **options)
+    report = analyze_rows(rows[::-1], system_breakdown=True, **options)
+    small, large = report["systems"]
+    assert small["dataset"] == "openrca" and large["dataset"] == "rcaeval"
+    small_metrics = small.pop("paired_metrics")
+    large_metrics = large.pop("paired_metrics")
+    assert report == original
+    assert report["paired_comparison"]["metrics"]["A@1"]["mean_difference_pp"] == 0
+    assert small_metrics["A@1"] == {
+        "gained": 2, "lost": 0, "both_correct": 2, "both_incorrect": 0,
+        "mean_difference_pp": 50, "without_system_pp": -50,
+    }
+    assert large_metrics["A@1"] == {
+        "gained": 0, "lost": 4, "both_correct": 2, "both_incorrect": 2,
+        "mean_difference_pp": -50, "without_system_pp": 50,
+    }
+    assert large_metrics["A@3"]["both_correct"] == 8
+    assert small_metrics["A@5"]["mean_difference_pp"] == 0
+
+
+def test_single_system_has_no_leave_one_out_estimate():
+    rows = list(_paired_rows("openrca", [(0, 1), (1, 0)]))
+    report = analyze_rows(rows, method="candidate", baseline="baseline",
+                          bootstrap_samples=5, system_breakdown=True)
+    metrics = report["systems"][0]["paired_metrics"]["A@1"]
+    assert metrics["without_system_pp"] is None
+    assert metrics["gained"] == metrics["lost"] == 2
